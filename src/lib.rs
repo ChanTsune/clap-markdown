@@ -16,7 +16,7 @@ mod utils;
 
 use std::fmt::{self, Write};
 
-use clap::builder::PossibleValue;
+use clap::builder::{PossibleValue, Resettable};
 
 use utils::pluralize;
 
@@ -140,6 +140,10 @@ fn write_help_markdown(
     command: &clap::Command,
     options: &MarkdownOptions,
 ) {
+    let mut command = command.clone();
+    command.build();
+    clear_display_names(&mut command);
+    let command = &command;
     //----------------------------------
     // Write the document title
     //----------------------------------
@@ -169,8 +173,7 @@ fn write_help_markdown(
     if options.show_table_of_contents {
         writeln!(buffer, "**Command Overview:**\n").unwrap();
 
-        build_table_of_contents_markdown(buffer, Vec::new(), command, 0)
-            .unwrap();
+        build_table_of_contents_markdown(buffer, command, 0).unwrap();
 
         write!(buffer, "\n").unwrap();
     }
@@ -179,7 +182,7 @@ fn write_help_markdown(
     // Write the commands/subcommands sections
     //----------------------------------------
 
-    build_command_markdown(buffer, Vec::new(), command, 0, options).unwrap();
+    build_command_markdown(buffer, command, 0, options).unwrap();
 
     //-----------------
     // Write the footer
@@ -198,7 +201,6 @@ fn write_help_markdown(
 fn build_table_of_contents_markdown(
     buffer: &mut String,
     // Parent commands of `command`.
-    parent_command_path: Vec<String>,
     command: &clap::Command,
     depth: usize,
 ) -> std::fmt::Result {
@@ -210,18 +212,11 @@ fn build_table_of_contents_markdown(
 
     let title_name = get_canonical_name(command);
 
-    // Append the name of `command` to `command_path`.
-    let command_path = {
-        let mut command_path = parent_command_path;
-        command_path.push(title_name);
-        command_path
-    };
-
     writeln!(
         buffer,
         "* [`{}`↴](#{})",
-        command_path.join(" "),
-        command_path.join("-"),
+        title_name,
+        title_name.replace(" ", "-"),
     )?;
 
     //----------------------------------
@@ -229,12 +224,7 @@ fn build_table_of_contents_markdown(
     //----------------------------------
 
     for subcommand in command.get_subcommands() {
-        build_table_of_contents_markdown(
-            buffer,
-            command_path.clone(),
-            subcommand,
-            depth + 1,
-        )?;
+        build_table_of_contents_markdown(buffer, subcommand, depth + 1)?;
     }
 
     Ok(())
@@ -288,7 +278,6 @@ fn build_table_of_contents_html(
 fn build_command_markdown(
     buffer: &mut String,
     // Parent commands of `command`.
-    parent_command_path: Vec<String>,
     command: &clap::Command,
     depth: usize,
     options: &MarkdownOptions,
@@ -300,13 +289,6 @@ fn build_command_markdown(
     }
 
     let title_name = get_canonical_name(command);
-
-    // Append the name of `command` to `command_path`.
-    let command_path = {
-        let mut command_path = parent_command_path.clone();
-        command_path.push(title_name);
-        command_path
-    };
 
     //----------------------------------
     // Write the markdown heading
@@ -321,7 +303,7 @@ fn build_command_markdown(
         )
     }
     */
-    writeln!(buffer, "## `{}`\n", command_path.join(" "))?;
+    writeln!(buffer, "## `{}`\n", title_name)?;
 
     if let Some(long_about) = command.get_long_about() {
         writeln!(buffer, "{}\n", long_about)?;
@@ -337,14 +319,7 @@ fn build_command_markdown(
 
     writeln!(
         buffer,
-        "**Usage:** `{}{}`\n",
-        if parent_command_path.is_empty() {
-            String::new()
-        } else {
-            let mut s = parent_command_path.join(" ");
-            s.push_str(" ");
-            s
-        },
+        "**Usage:** `{}`\n",
         command
             .clone()
             .render_usage()
@@ -381,7 +356,7 @@ fn build_command_markdown(
                 continue;
             }
 
-            let title_name = get_canonical_name(subcommand);
+            let title_name = subcommand.get_name();
 
             let about = match subcommand.get_about() {
                 Some(about) => about.to_string(),
@@ -436,13 +411,7 @@ fn build_command_markdown(
     write!(buffer, "\n\n")?;
 
     for subcommand in command.get_subcommands() {
-        build_command_markdown(
-            buffer,
-            command_path.clone(),
-            subcommand,
-            depth + 1,
-            options,
-        )?;
+        build_command_markdown(buffer, subcommand, depth + 1, options)?;
     }
 
     Ok(())
@@ -639,6 +608,20 @@ fn get_alias_string(aliases: &[&str]) -> Option<String> {
             .collect::<Vec<_>>()
             .join(", ")
     ))
+}
+
+/// Recursively clear display_name from all subcommands.
+///
+/// After `Command::build()` is called, clap automatically sets display_name
+/// on subcommands (e.g., "myapp-subcommand"). This causes clap-markdown to generate
+/// incorrect section headers like "myapp myapp-subcommand" instead of "myapp subcommand".
+fn clear_display_names(cmd: &mut clap::Command) {
+    for sub in cmd.get_subcommands_mut() {
+        let mut owned = std::mem::take(sub);
+        owned = owned.display_name(Resettable::Reset);
+        clear_display_names(&mut owned);
+        *sub = owned;
+    }
 }
 
 #[cfg(test)]
